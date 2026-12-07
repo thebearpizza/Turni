@@ -99,6 +99,11 @@ const IconaX = ({ s = 20 }: { s?: number }) => (
   <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M6 6l12 12" /><path d="M18 6L6 18" /></svg>
 )
 
+/** Ore attese per ogni giorno di presenza (8,5h), per la differenza nel foglio ore. */
+const MINUTI_ATTESI = 8.5 * 60
+/** "+1,5h" / "−2h": minuti di differenza in ore col segno. */
+const diffOre = (min: number) => `${min > 0 ? '+' : '−'}${oreBrevi(Math.abs(min))}h`
+
 export function ReportClient({ restaurants, singolo, puoModificare, vedeOre, utenteId, localeIniziale }: Props) {
   const tel = useTelefono()
   const [oggi] = useState(oggiRoma)
@@ -173,23 +178,30 @@ export function ReportClient({ restaurants, singolo, puoModificare, vedeOre, ute
     const colM = Array(nd).fill(0) as number[]
     const righe = dipendenti.map(e => {
       const gs = griglia.get(e.id) ?? []
-      let tot = 0, gg = 0, nab = 0
+      let tot = 0, gg = 0, nab = 0, totChiusi = 0, ggChiusi = 0
       const ab: Partial<Record<CodiceAssenza, number>> = {}
       gs.forEach((g, i) => {
         if (!g) return
         if (g.tipo === 'assenza') { nab++; ab[g.codice] = (ab[g.codice] ?? 0) + 1; return }
         tot += g.minuti; gg++; colM[i] += P ? 1 : g.minuti
+        // Un turno ancora in corso non conta nella differenza: sarebbe in difetto.
+        if (!g.aperta) { totChiusi += g.minuti; ggChiusi++ }
       })
+      // Differenza fra ore lavorate e ore attese (8,5 per ogni giorno di presenza).
+      const diffMin = totChiusi - ggChiusi * MINUTI_ATTESI
       const nome = tel ? e.full_name.charAt(0) + '. ' + e.full_name.split(' ').slice(1).join(' ') : e.full_name
       return {
         e, gs, nome, somma: P ? gg : tot,
         rep: multi ? `${nomeLoc[e.restaurant_id ?? ''] ?? ''} · ${reparto(e)}` : reparto(e),
         tot: P ? `${gg} gg` : `${oreBrevi(tot)}h`,
+        diff: P || !ggChiusi ? null : diffMin,
         ass: P ? CODICI_ASSENZA.filter(k => ab[k]).map(k => k + ab[k]).join(' ') : nab ? `${nab} ass.` : '',
       }
     })
     const grand = righe.reduce((x, r) => x + r.somma, 0)
-    return { righe, colT: colM.map(x => (x ? (P ? String(x) : oreBrevi(x)) : '')), grand: P ? `${grand} gg` : `${oreBrevi(grand)}h` }
+    const conDiff = righe.filter(r => r.diff !== null)
+    const grandDiff = conDiff.length ? conDiff.reduce((x, r) => x + (r.diff ?? 0), 0) : null
+    return { righe, colT: colM.map(x => (x ? (P ? String(x) : oreBrevi(x)) : '')), grand: P ? `${grand} gg` : `${oreBrevi(grand)}h`, grandDiff }
   }, [dipendenti, griglia, nd, P, tel, multi, nomeLoc])
 
   // ── Export Excel (un foglio per locale, come nel prototipo) ───────
@@ -360,6 +372,7 @@ export function ReportClient({ restaurants, singolo, puoModificare, vedeOre, ute
   const fondo = 'linear-gradient(90deg,transparent,var(--card) 18px)'
   const legenda = [
     P ? { k: 'P', l: 'Presente', bg: 'var(--r-P)', fg: 'var(--r-Pf)' } : { k: '7,5', l: 'Ore', bg: 'transparent', fg: 'var(--foreground)' },
+    ...(P ? [] : [{ k: '±', l: `Differenza su ${oreBrevi(MINUTI_ATTESI)}h a presenza`, bg: 'transparent', fg: 'var(--foreground)' }]),
     ...CODICI_ASSENZA.map(c => ({ k: c, l: NOME_ASSENZA[c], bg: `var(--r-${c})`, fg: `var(--r-${c}f)` })),
   ]
   const avanti = mese < meseCorrente
@@ -478,8 +491,12 @@ export function ReportClient({ restaurants, singolo, puoModificare, vedeOre, ute
                   })}
                   <div className={cn('sticky right-0 z-[2] box-border flex h-12', Q.tp)} style={{ background: fondo }}>
                     <div className="flex flex-1 flex-col items-end justify-center border-b border-[var(--r-l3)] bg-[var(--r-tot)] px-2.5 shadow-[-1px_0_0_var(--border),1px_0_0_var(--border)]">
-                      <span className="font-mono text-sm font-semibold">{r.tot}</span>
-                      <span className="whitespace-nowrap font-mono text-[10.5px] text-muted-foreground">{r.ass}</span>
+                      <span className="font-mono text-sm font-semibold leading-[1.15]">{r.tot}</span>
+                      {r.diff !== null && Math.abs(r.diff) >= 1 && (
+                        <span className={cn('whitespace-nowrap font-mono text-[10.5px] font-semibold leading-[1.2]', r.diff > 0 ? 'text-ok' : 'text-neg')}
+                          title={`Rispetto a ${oreBrevi(MINUTI_ATTESI)}h per ogni giorno di presenza`}>{diffOre(r.diff)}</span>
+                      )}
+                      {r.ass && <span className="whitespace-nowrap font-mono text-[10px] leading-[1.2] text-muted-foreground">{r.ass}</span>}
                     </div>
                   </div>
                 </RigaDip>
@@ -490,7 +507,10 @@ export function ReportClient({ restaurants, singolo, puoModificare, vedeOre, ute
                 <div key={i} className="sticky bottom-0 z-[3] flex h-11 items-center justify-center border-l border-t border-l-[var(--r-l1)] border-t-[var(--r-l2)] bg-[var(--r-h)] font-mono text-[11px] font-semibold text-[var(--r-leg)]">{segnaposto ? '' : t}</div>
               ))}
               <div className={cn('sticky bottom-0 right-0 z-[4] box-border flex h-11 items-center border-t border-[var(--r-l2)]', Q.tp)} style={{ background: fondo }}>
-                <div className="flex h-8 flex-1 items-center justify-end rounded-b-[8px] bg-[oklch(0.2_0.01_250)] px-2.5 font-mono text-sm font-bold text-white dark:bg-primary dark:text-primary-foreground">{segnaposto ? '' : vis.grand}</div>
+                <div className="flex h-8 flex-1 flex-col items-end justify-center rounded-b-[8px] bg-[oklch(0.2_0.01_250)] px-2.5 font-mono text-white dark:bg-primary dark:text-primary-foreground">
+                  <span className="text-sm font-bold leading-[1.1]">{segnaposto ? '' : vis.grand}</span>
+                  {!segnaposto && vis.grandDiff !== null && Math.abs(vis.grandDiff) >= 1 && <span className="text-[10px] font-semibold leading-[1.1] opacity-80">{diffOre(vis.grandDiff)}</span>}
+                </div>
               </div>
             </div>
           </div>
